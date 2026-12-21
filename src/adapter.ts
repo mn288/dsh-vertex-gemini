@@ -30,11 +30,14 @@ import type {
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import { vertexOpenAiRoot } from './config.ts'
 import type { VertexConnectionOptions } from './config.ts'
+import { prepareImages } from './images.ts'
+import type { ImageRequestStore } from './images.ts'
 import { catalogModelInfo, modelInfo } from './model-info.ts'
 import { serializeRequest } from './serialize.ts'
 import { parseSse } from './sse.ts'
 import { translate } from './translate.ts'
 import type { WireError, WireErrorRecord } from './types.ts'
+import { discoverModels } from './discovery.ts'
 
 const STREAM_IDLE_TIMEOUT_CODE = 'LLM_STREAM_IDLE_TIMEOUT'
 
@@ -49,8 +52,16 @@ export interface VertexAdapterOptions {
    * `LlmError` `MISSING_CREDENTIAL` or `AUTH`.
    */
   resolveBearer: (connection: VertexConnectionOptions) => Promise<string>
+  /** Quota project named by the credentials themselves, offered to catalog discovery as a fallback. */
+  resolveQuotaProject?: (connection: VertexConnectionOptions) => Promise<string | undefined>
   /** Report unusable replay metadata without exposing content or signatures. */
   onReplayDegrade?: (detail: { provider: string; model: string; reason: string }) => void
+  /** Report catalog discovery failures while retaining the configured picker entries. */
+  onDiscoveryError?: (error: unknown) => void
+  /** Notify picker consumers after background discovery changes the model list. */
+  onModelsChanged?: (connection: VertexConnectionOptions) => void
+  /** Current host attachment service; required only by requests that carry images. */
+  resolveAttachments?: () => ImageRequestStore | undefined
 }
 
 /** Normalize the two error-body layouts Vertex and gateways send into one record. */
@@ -132,6 +143,8 @@ function providerRetryAfterMs(value: string | null): number | undefined {
  * maps to `TIMEOUT`.
  */
 export class VertexAdapter extends LlmAdapter {
+  /** Discovered models per configuration generation, with the start time of the read that produced or is producing them. */
+  private readonly catalogs = new WeakMap<VertexConnectionOptions, { models: readonly LlmModelInfo[]; startedAt: number; pending: boolean }>()
   constructor(private readonly config: VertexAdapterOptions) {
     super()
   }
@@ -144,8 +157,43 @@ export class VertexAdapter extends LlmAdapter {
     return this.config.options().retryPolicy
   }
 
-  override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
-    return Promise.resolve(this.config.options().models.map(model => catalogModelInfo(provider, model)))
+  override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    const connection = this.config.options()
+    const models = new Map(connection.models.map(model => [model.id, catalogModelInfo(provider, model)]))
+    if (connection.discoverModels && connection.baseURL === undefined && connection.project !== undefined) {
+      const catalog = this.catalogs.get(connection) ?? { models: [], startedAt: Number.NEGATIVE_INFINITY, pending: false }
+      // Stale entries are served while one background read replaces them, so
+      // new releases reach a long-running host without blocking the picker.
+      if (!catalog.pending && Date.now() - catalog.startedAt >= connection.discoveryRefreshMs) {
+        catalog.pending = true
+        catalog.startedAt = Date.now()
+        this.catalogs.set(connection, catalog)
+        void this.refreshCatalog(connection, provider, catalog)
+      }
+      for (const model of catalog.models) {
+        if (!models.has(model.id)) models.set(model.id, model)
+      }
+    }
+    return [...models.values()]
+  }
+
+  private async refreshCatalog(
+    connection: VertexConnectionOptions,
+    provider: string,
+    catalog: { models: readonly LlmModelInfo[]; pending: boolean },
+  ): Promise<void> {
+    try {
+      const bearer = await this.config.resolveBearer(connection)
+      const discovered = await discoverModels(connection, bearer, await this.config.resolveQuotaProject?.(connection))
+      const previous = catalog.models.map(model => model.id).join('\n')
+      catalog.models = discovered.map(model => catalogModelInfo(provider, model))
+      if (catalog.models.map(model => model.id).join('\n') !== previous) this.config.onModelsChanged?.(connection)
+    } catch (error) {
+      // A failed refresh keeps the last good catalog until the next interval.
+      this.config.onDiscoveryError?.(error)
+    } finally {
+      catalog.pending = false
+    }
   }
 
   /* jscpd:ignore-start -- mirrors llm-deepseek adapter surface and stream loop; siblings stay symmetric until the protocol is shared */
@@ -230,9 +278,14 @@ export class VertexAdapter extends LlmAdapter {
     // Minted under the request signal: a caller abort or the idle budget ends
     // a stalled credential discovery or token refresh like a stalled read.
     const bearer = await untilAborted(this.config.resolveBearer(connection), signal)
-    const body = serializeRequest(options, {
+    const prepared = await prepareImages(
+      options.messages, connection, options.model, this.config.resolveAttachments?.(), signal,
+    )
+    const request = prepared.messages === options.messages ? options : { ...options, messages: [...prepared.messages] }
+    const body = serializeRequest(request, {
       connection,
       onReplayDegrade: reason => this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason }),
+      ...prepared.images === undefined ? {} : { images: prepared.images },
     })
     const headers = {
       'authorization': `Bearer ${bearer}`,

@@ -15,14 +15,24 @@ export const DEFAULT_SCOPES = ['https://www.googleapis.com/auth/cloud-platform']
 export const DEFAULT_LOCATION = 'global'
 /** Model publisher prefixed to unqualified model ids. */
 export const DEFAULT_PUBLISHER = 'google'
+/** Partner publishers whose managed (`-maas`) chat models are offered by discovery. */
+export const DEFAULT_DISCOVERY_PUBLISHERS = ['meta', 'deepseek-ai', 'qwen', 'openai', 'moonshotai', 'minimaxai', 'zai-org'] as const
 /** Default per-request output cap: Gemini 3.8 Flash's published maximum. */
 export const DEFAULT_MAX_TOKENS = 65_536
 /** Default context capacity: Gemini 3.8's published window. */
 export const DEFAULT_CONTEXT_WINDOW = 1_048_576
 /** Default maximum provider idle time while one stream read is outstanding. */
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000
+/** Default age after which the next picker request re-reads the publisher catalog. */
+export const DEFAULT_DISCOVERY_REFRESH_MS = 3_600_000
 /** Default reasoning effort when configuration names none. */
 export const DEFAULT_REASONING_EFFORT = 'high'
+/** Default number of images one request carries inline; older occurrences become text placeholders. */
+export const DEFAULT_MAX_IMAGES_PER_REQUEST = 8
+/** Default encoded-byte target per request image, before base64 expansion. */
+export const DEFAULT_IMAGE_MAX_BYTES = 1_048_576
+/** Input kinds a catalog model may declare. */
+export const MODEL_MODALITIES = ['text', 'image'] as const
 
 /** Environment variables naming the project, honored in this order when configuration names none. */
 export const PROJECT_ENV_NAMES = ['GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT'] as const
@@ -32,6 +42,9 @@ export type VertexAuthMode = 'adc' | 'access-token'
 
 /** Gemini thinking levels selectable through this adapter. */
 export type VertexReasoningEffort = 'low' | 'medium' | 'high'
+
+/** One input kind a catalog model accepts. */
+export type VertexInputModality = typeof MODEL_MODALITIES[number]
 
 /** One advisory model entry served by the `vertex-ai` route. */
 export interface VertexCatalogModel {
@@ -45,6 +58,12 @@ export interface VertexCatalogModel {
   contextWindow?: number
   /** Per-request output cap for this model; omission falls back to the profile's `maxTokens`. */
   maxTokens?: number
+  /**
+   * Input kinds this model accepts (default `['text']`). Listing `image` is an
+   * explicit opt-in: the host then keeps images in history for this model and
+   * the adapter sends them inline.
+   */
+  inputModalities?: VertexInputModality[]
 }
 
 /** Shipped catalog: the Gemini 3.8 model this adapter was verified against. */
@@ -54,6 +73,7 @@ export const DEFAULT_MODELS: readonly VertexCatalogModel[] = [
     name: 'Gemini 3.8 Flash',
     contextWindow: DEFAULT_CONTEXT_WINDOW,
     maxTokens: DEFAULT_MAX_TOKENS,
+    inputModalities: ['text'],
   },
 ]
 
@@ -91,10 +111,22 @@ export interface Config {
   defaultContextWindow?: number
   /** Advisory models shown by discovery consumers; defaults to Gemini 3.8 Flash. */
   models?: VertexCatalogModel[]
+  /** Add Gemini models from Model Garden to the picker (default true; direct Google endpoints only). */
+  discoverModels?: boolean
+  /** Partner publishers whose managed chat models discovery also lists (default Meta, DeepSeek, Qwen, OpenAI, Moonshot, MiniMax, Z.ai); unreadable ones are skipped. */
+  discoveryPublishers?: string[]
+  /** Total catalog discovery timeout in milliseconds (default ten seconds). */
+  discoveryTimeoutMs?: number
+  /** Age in milliseconds after which the next picker request re-reads the catalog, so new releases appear without a restart (default one hour). */
+  discoveryRefreshMs?: number
   /** Maximum provider idle time while one stream read is outstanding (default five minutes). */
   streamIdleTimeoutMs?: number
   /** Provider-owned model-request retry policy; omission uses normal mode with five retries. */
   retryPolicy?: RetryPolicyConfig
+  /** Images one request carries inline (default 8); older occurrences are replaced by text placeholders. */
+  maxImagesPerRequest?: number
+  /** Encoded-byte target per request image before base64 expansion (default 1 MiB). */
+  imageMaxBytes?: number
 }
 
 /* jscpd:ignore-start -- mirrors llm-deepseek config schema; siblings stay symmetric until the protocol is shared */
@@ -104,6 +136,7 @@ const catalogModel: z<VertexCatalogModel> = z.object({
   description: z.string(),
   contextWindow: z.number().step(1).min(1),
   maxTokens: z.number().step(1).min(1),
+  inputModalities: z.array(z.union([...MODEL_MODALITIES])).min(1).default(['text']),
 })
 
 /* jscpd:ignore-end */
@@ -119,8 +152,14 @@ export const Config: z<Config> = z.object({
   maxTokens: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(DEFAULT_MAX_TOKENS),
   defaultContextWindow: z.number().step(1).min(1).default(DEFAULT_CONTEXT_WINDOW),
   models: z.array(catalogModel).default([...DEFAULT_MODELS]),
+  discoverModels: z.boolean().default(true),
+  discoveryPublishers: z.array(z.string()).default([...DEFAULT_DISCOVERY_PUBLISHERS]),
+  discoveryTimeoutMs: z.number().min(1).max(MAX_TIMER_DELAY_MS).default(10_000),
+  discoveryRefreshMs: z.number().min(1).default(DEFAULT_DISCOVERY_REFRESH_MS),
   streamIdleTimeoutMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
   retryPolicy: RetryPolicySchema,
+  maxImagesPerRequest: z.number().step(1).min(1).default(DEFAULT_MAX_IMAGES_PER_REQUEST),
+  imageMaxBytes: z.number().step(1).min(1).default(DEFAULT_IMAGE_MAX_BYTES),
 })
 
 /**
@@ -152,10 +191,42 @@ export interface VertexConnectionOptions {
   defaultContextWindow: number
   /** Advisory models exposed to discovery consumers; requests remain unrestricted. */
   models: readonly VertexCatalogModel[]
+  /** Whether the picker also queries Google's publisher catalog. */
+  discoverModels: boolean
+  /** Partner publishers queried in addition to {@link publisher}. */
+  discoveryPublishers: readonly string[]
+  /** Total time allowed for the publisher catalog request and its pages. */
+  discoveryTimeoutMs: number
+  /** Age after which the next picker request re-reads the publisher catalog. */
+  discoveryRefreshMs: number
   /** Maximum provider idle time while one stream read is outstanding. */
   streamIdleTimeoutMs: number
   /** Provider-owned model-request retry policy, already resolved. */
   retryPolicy: ResolvedRetryPolicy
+  /** Images one request carries inline. */
+  maxImagesPerRequest: number
+  /** Encoded-byte target per request image. */
+  imageMaxBytes: number
+}
+
+/** Reject a modality list that omits text, names an unknown kind, or repeats one. */
+function assertModalities(id: string, inputModalities: readonly VertexInputModality[]): void {
+  if (!inputModalities.includes('text')) {
+    throw new Error(`llm-vertex: catalog model "${id}" inputModalities must include text`)
+  }
+  if (inputModalities.some(modality => !MODEL_MODALITIES.includes(modality))) {
+    throw new Error(`llm-vertex: catalog model "${id}" inputModalities must contain only ${MODEL_MODALITIES.join(' or ')}`)
+  }
+  if (new Set(inputModalities).size !== inputModalities.length) {
+    throw new Error(`llm-vertex: catalog model "${id}" inputModalities must not contain duplicates`)
+  }
+}
+
+/** A configured positive integer, or its default when omitted. */
+function positiveInteger(value: number | undefined, fallback: number, field: string): number {
+  const resolved = value ?? fallback
+  if (!Number.isSafeInteger(resolved) || resolved <= 0) throw new Error(`llm-vertex: ${field} must be a positive integer`)
+  return resolved
 }
 
 /* jscpd:ignore-start -- mirrors llm-deepseek resolve step; siblings stay symmetric until the protocol is shared */
@@ -177,12 +248,15 @@ function resolveModels(models: readonly VertexCatalogModel[] | undefined): Verte
     }
     if (seen.has(model.id)) throw new Error(`llm-vertex: duplicate catalog model "${model.id}"`)
     seen.add(model.id)
+    const inputModalities = model.inputModalities
+    if (inputModalities !== undefined) assertModalities(model.id, inputModalities)
     return {
       id: model.id,
       ...model.name === undefined ? {} : { name: model.name },
       ...model.description === undefined ? {} : { description: model.description },
       ...model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow },
       ...model.maxTokens === undefined ? {} : { maxTokens: model.maxTokens },
+      ...inputModalities === undefined ? {} : { inputModalities: [...inputModalities] },
     }
   })
 }
@@ -226,6 +300,14 @@ export function resolveAdapterOptions(config: Config, environment?: LaunchEnviro
     throw new Error('llm-vertex: maxTokens must be a positive safe integer')
   }
   const streamIdleTimeoutMs = config.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
+  const discoveryTimeoutMs = config.discoveryTimeoutMs ?? 10_000
+  if (!Number.isFinite(discoveryTimeoutMs) || discoveryTimeoutMs < 1 || discoveryTimeoutMs > MAX_TIMER_DELAY_MS) {
+    throw new Error(`llm-vertex: discoveryTimeoutMs must be between 1 and ${MAX_TIMER_DELAY_MS}`)
+  }
+  const discoveryRefreshMs = config.discoveryRefreshMs ?? DEFAULT_DISCOVERY_REFRESH_MS
+  if (!Number.isFinite(discoveryRefreshMs) || discoveryRefreshMs < 1) {
+    throw new Error('llm-vertex: discoveryRefreshMs must be a positive finite number')
+  }
   if (!Number.isFinite(streamIdleTimeoutMs)
     || streamIdleTimeoutMs <= 0
     || streamIdleTimeoutMs > MAX_TIMER_DELAY_MS) {
@@ -254,8 +336,14 @@ export function resolveAdapterOptions(config: Config, environment?: LaunchEnviro
     maxTokens: config.maxTokens ?? DEFAULT_MAX_TOKENS,
     defaultContextWindow: config.defaultContextWindow ?? DEFAULT_CONTEXT_WINDOW,
     models: resolveModels(config.models),
+    discoverModels: config.discoverModels ?? true,
+    discoveryPublishers: [...config.discoveryPublishers ?? DEFAULT_DISCOVERY_PUBLISHERS],
+    discoveryTimeoutMs,
+    discoveryRefreshMs,
     streamIdleTimeoutMs,
     retryPolicy: resolveRetryPolicy(config.retryPolicy, 'llm-vertex: retryPolicy'),
+    maxImagesPerRequest: positiveInteger(config.maxImagesPerRequest, DEFAULT_MAX_IMAGES_PER_REQUEST, 'maxImagesPerRequest'),
+    imageMaxBytes: positiveInteger(config.imageMaxBytes, DEFAULT_IMAGE_MAX_BYTES, 'imageMaxBytes'),
   }
 }
 

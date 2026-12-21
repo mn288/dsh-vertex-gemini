@@ -25,7 +25,7 @@ It works with the official `npx @deepseek-ai/dsh` — no fork and no build.
    ```bash
    mkdir -p ~/.dsh/plugins
    gh release download --repo mn288/dsh-vertex-gemini --pattern '*.tgz' --dir ~/.dsh/plugins
-   npx @deepseek-ai/dsh plugin --profile web add ~/.dsh/plugins/dsh-vertex-gemini-0.1.0.tgz
+   npx @deepseek-ai/dsh plugin --profile web add ~/.dsh/plugins/dsh-vertex-gemini-0.1.2.tgz
    ```
 
    pnpm ends with a block of `missing peer @deepseek-ai/...` warnings. They are expected: those packages live one directory up in the profile tree, where Node finds them at run time. The line to look for is `+ dsh-vertex-gemini` under `dependencies`.
@@ -38,11 +38,12 @@ It works with the official `npx @deepseek-ai/dsh` — no fork and no build.
    export GOOGLE_CLOUD_PROJECT=my-gcp-project
    ```
 
-   or save it in `$DSH_HOME/settings.yaml` (by default `~/.dsh/settings.yaml`):
+   or configure the plugin in `~/.dsh/profiles/web/cordis.patch.yml` on dsh 0.2:
 
    ```yaml
-   llm-vertex:
-     project: my-gcp-project
+   - id: llm-vertex
+     config:
+       project: my-gcp-project
    ```
 
 4. Start the Web UI and pick the model:
@@ -51,7 +52,7 @@ It works with the official `npx @deepseek-ai/dsh` — no fork and no build.
    npx @deepseek-ai/dsh web
    ```
 
-   If `dsh web` was already running, stop it and start it again: plugins are loaded at startup. Then open the model picker and choose **Google Vertex AI → Gemini 3.8 Flash**. The choice becomes the default for new sessions.
+   If `dsh web` was already running, stop it and start it again: plugins are loaded at startup. Open **Google Vertex AI** in the model picker and choose a Gemini model. The plugin discovers Gemini text chat models from Google's Model Garden catalog and combines them with the configured entries. The choice becomes the default for new sessions.
 
    The picker offers the reasoning levels Low, Medium and High. A default of `xhigh` or `max` left over from another provider in `settings.yaml` makes every request fail with `UNSUPPORTED_REASONING_EFFORT`; pick a level in the picker or set `reasoningEffort: high` under `agent-default-model`.
 
@@ -61,14 +62,18 @@ To remove the plugin: `npx @deepseek-ai/dsh plugin --profile web remove dsh-vert
 
 ## Settings
 
-Every field is optional and goes under `llm-vertex:` in `settings.yaml`. Changes apply to the next request; no restart is needed.
+Every field is optional. On dsh 0.2, edit the `config` of the `llm-vertex` entry in the profile patch or the generated plugin settings form. Loader reloads the plugin when its configuration changes. dsh 0.1 uses the legacy `llm-vertex:` section in `settings.yaml`.
 
 | Field | Default | Meaning |
 |---|---|---|
 | `project` | `$GOOGLE_CLOUD_PROJECT`, then `$GCLOUD_PROJECT` | Google Cloud project that is called and billed |
 | `location` | `global` | Vertex AI location; a region such as `europe-west1` uses that region's endpoint |
 | `reasoningEffort` | `high` | Default thinking level: `low`, `medium`, or `high` |
-| `models` | Gemini 3.8 Flash | Models shown in the picker; each entry takes `id`, and optionally `name`, `description`, `contextWindow`, `maxTokens` |
+| `models` | Gemini 3.8 Flash | Models shown in the picker; each entry takes `id`, and optionally `name`, `description`, `contextWindow`, `maxTokens`, `inputModalities` |
+| `discoverModels` | `true` | Add Gemini text chat models from Google's publisher catalog; skipped for a custom `baseURL` |
+| `discoveryPublishers` | `meta`, `deepseek-ai`, `qwen`, `openai`, `moonshotai`, `minimaxai`, `zai-org` | Partner publishers whose managed (`-maas`) chat models discovery adds, shown as `publisher/model`; a publisher your credential cannot read is skipped |
+| `discoveryTimeoutMs` | `10000` | Total time allowed to fetch the publisher catalog |
+| `discoveryRefreshMs` | `3600000` | Age after which the next picker request re-reads the catalog, so new releases appear without a restart |
 | `maxTokens` | `65536` | Output cap for a model that names none |
 | `defaultContextWindow` | `1048576` | Context size for a model that names none |
 | `publisher` | `google` | Prefix added to a bare model id on the wire (`gemini-3.8-flash` is sent as `google/gemini-3.8-flash`) |
@@ -77,20 +82,38 @@ Every field is optional and goes under `llm-vertex:` in `settings.yaml`. Changes
 | `accessTokenEnv` | `GOOGLE_OAUTH_ACCESS_TOKEN` | Where the bearer comes from with `auth: access-token` (for CI jobs that mint their own token) |
 | `streamIdleTimeoutMs` | `300000` | How long one silent stretch of a response may last before the request fails |
 | `retryPolicy` | five retries | Retry behaviour for failed model requests |
+| `maxImagesPerRequest` | `8` | Images one request sends inline; older ones are replaced by a text note naming the saved file |
+| `imageMaxBytes` | `1048576` | Size target for each sent image; larger images are re-encoded smaller, and the long edge is capped at 3072 px |
 
 Adding a second model:
 
 ```yaml
-llm-vertex:
-  project: my-gcp-project
-  models:
-    - id: gemini-3.8-flash
-      name: Gemini 3.8 Flash
-    - id: another-gemini-model-id   # any model id your project can call
-      name: Shown in the picker
+- id: llm-vertex
+  config:
+    project: my-gcp-project
+    models:
+      - id: gemini-3.8-flash
+        name: Gemini 3.8 Flash
+      - id: another-gemini-model-id   # any model id your project can call
+        name: Shown in the picker
 ```
 
 Any Gemini model id your project can call works even when it is not listed; the list only feeds the picker.
+
+### Images
+
+Models are text-only unless their entry says otherwise. To let a model see images — attached in chat or opened with the read tool — list it with `inputModalities`:
+
+```yaml
+    models:
+      - id: gemini-3.8-flash
+        name: Gemini 3.8 Flash
+        inputModalities: [text, image]
+```
+
+Only listed models get this; discovered and unlisted models stay text-only, so a model you have not opted in never receives an image it cannot use. Images are sent inline as base64 PNG, JPEG, WebP, or GIF. Because a tool message on this endpoint carries text only, an image returned by a tool is sent in a user message right after that tool's result. Opting in a model that cannot read images makes every request with an image fail with `INVALID_REQUEST`; remove `image` from its entry to recover.
+
+Configured models appear immediately. The first picker request starts background discovery using the existing Google bearer and the configured project as its quota project. Billing the catalog read to that project needs `serviceusage.services.use` on it (included in `roles/serviceusage.serviceUsageConsumer`); when the project refuses, discovery falls back to the quota project of your Google login (`gcloud auth application-default set-quota-project <project>`), then to no quota project. Successful discovery notifies the picker to refresh. Results are served for `discoveryRefreshMs` (one hour by default); after that the next picker request re-reads the catalog in the background while the previous list stays visible, so a newly released model appears without a restart. If discovery fails, the plugin logs a warning and keeps the configured entries and the last good catalog, without repeating the failed request before the next interval. Set `discoverModels: false` to use only your explicit list. Discovered entries describe Google's catalog; model availability still depends on your project's permissions and location. Image, audio, transcription, live, embedding, TTS, and robotics variants are excluded because this adapter implements text chat and tools. Partner models come from the same catalog call per publisher and are sent as `publisher/model`; Publishers that Vertex serves only through their own protocol, rather than the OpenAI-compatible route this adapter uses, are not listed. Gateway deployments continue to use their explicit `models` list.
 
 ## When something fails
 
@@ -101,7 +124,7 @@ Any Gemini model id your project can call works even when it is not listed; the 
 | `NOT_FOUND` | The project cannot use that model, or the model id or location is wrong. Check the id, try `location: global`, and confirm the Vertex AI API is enabled. |
 | `QUOTA` / `RATE_LIMIT` | The project's Gemini quota is exhausted or throttled. The harness retries on its own; raise the quota in the Cloud console if it persists. |
 | No Vertex model in the picker | No project is configured. See step 3. |
-| `UNSUPPORTED_CONTENT` | You attached an image. This plugin sends text only. |
+| `UNSUPPORTED_CONTENT` | An image reached a model whose entry does not list `inputModalities: [text, image]`. Add it (see [Images](#images)) or switch to a model that has it. |
 
 ## Verification status
 
@@ -117,9 +140,9 @@ Gemini 3.8 Flash counts its thinking tokens against the output cap: a request wi
 
 ## Limitations
 
-- **Text only.** Image input is refused rather than silently dropped.
-- **No settings form.** The Models page lists the provider but has no dedicated card for it; configure it through the environment variable or `settings.yaml` as shown above.
-- **Tested against `@deepseek-ai/dsh` 0.1.5-rc.2.** The harness APIs are pre-stable, so a later release may need a plugin update.
+- **Images are opt-in per model** and input-only; image output is not supported. Image input has unit tests but has not yet been verified against the real Vertex API.
+- **No dedicated provider settings card.** Use the plugin configuration form or profile patch on dsh 0.2, or `settings.yaml` on dsh 0.1.
+- **Runtime support:** dsh 0.1.5-rc.2 and 0.2.0-rc.2. The install-and-run smoke uses 0.2.0-rc.2; later versions may need a plugin update.
 
 ## How it works
 

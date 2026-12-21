@@ -1,6 +1,6 @@
 {
   "name": "dsh-vertex-gemini",
-  "version": "0.1.0",
+  "version": "0.1.6",
   "private": true,
   "description": "DeepSeek Harness plugin: Gemini on Google Cloud Vertex AI through your Google login (Application Default Credentials), with thought-signature replay across tool calls",
   "keywords": [
@@ -52,14 +52,14 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-llm": "^0.1.5-rc.2"
+    "@deepseek-ai/dsh-llm": "^0.1.5-rc.2 || ^0.2.0-rc.2"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-brand": "^0.1.5-rc.2",
-    "@deepseek-ai/dsh-credentials": "^0.1.5-rc.2",
-    "@deepseek-ai/dsh-launch-environment": "^0.1.5-rc.2",
-    "@deepseek-ai/dsh-timeout": "^0.1.5-rc.2",
-    "@deepseek-ai/dsh-util-values": "^0.1.5-rc.2",
+    "@deepseek-ai/dsh-brand": "^0.1.5-rc.2 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-credentials": "^0.1.5-rc.2 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-launch-environment": "^0.1.5-rc.2 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-timeout": "^0.1.5-rc.2 || ^0.2.0-rc.2",
+    "@deepseek-ai/dsh-util-values": "^0.1.5-rc.2 || ^0.2.0-rc.2",
     "@deepseek-ai/schemastery": "^3.18.1",
     "eventsource-parser": "^3.1.0",
     "google-auth-library": "^10.7.0"

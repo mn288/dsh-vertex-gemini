@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const DSH = process.env.DSH_SMOKE_CLI ?? '@deepseek-ai/dsh@0.1.5-rc.2'
+const DSH = process.env.DSH_SMOKE_CLI ?? '@deepseek-ai/dsh@0.2.0-rc.2'
 const seen = []
 
 const server = createServer((req, res) => {
@@ -36,7 +36,10 @@ const env = { ...process.env, DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1', GOOGL
 // Asynchronous on purpose: the mock endpoint lives in this process, and a
 // synchronous spawn would block the event loop it answers from.
 const dsh = args => new Promise((resolve) => {
-  const child = spawn('npx', ['-y', DSH, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const localBin = process.env.DSH_SMOKE_BIN
+  const child = localBin
+    ? spawn(process.execPath, [localBin, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    : spawn('npx', ['-y', DSH, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
   let stdout = ''
   let stderr = ''
   child.stdout.on('data', (chunk) => { stdout += chunk })
@@ -52,8 +55,11 @@ try {
   execFileSync('npm', ['pack', '--pack-destination', work], { cwd: root, stdio: 'ignore' })
   const tarball = join(work, readdirSync(work).find(name => name.endsWith('.tgz')))
 
-  writeFileSync(join(home, 'settings.yaml'), `llm-vertex:\n  auth: access-token\n  baseURL: ${baseURL}\n`)
   writeFileSync(join(work, 'model.patch.yml'), [
+    '- id: llm-vertex',
+    '  config:',
+    '    auth: access-token',
+    `    baseURL: ${baseURL}`,
     '- id: agent-default-model',
     "  name: '@deepseek-ai/dsh-agent-default-model'",
     '  config:',

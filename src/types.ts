@@ -32,11 +32,17 @@ export interface WireSystemMessage {
   content: string
 }
 
-/** User-role message: text only in this adapter. */
+/** User-role message: a plain string, or ordered parts when it carries images. */
 export interface WireUserMessage {
   role: 'user'
-  content: string
+  content: string | WireContentPart[]
 }
+
+/** One part of a multi-part user message. */
+export type WireContentPart =
+  | { type: 'text'; text: string }
+  /** Inline image as a `data:` URL; Vertex's OpenAI-compatible endpoint accepts base64 PNG, JPEG, WebP, and GIF. */
+  | { type: 'image_url'; image_url: { url: string } }
 
 /** Tool-role message: the result of one tool call, keyed by its call id. */
 export interface WireToolMessage {

@@ -21,6 +21,12 @@ export interface GoogleCredentialSource {
    * credentials cannot produce a token (revoked or expired login).
    */
   accessToken(): Promise<string>
+  /**
+   * The quota project the credentials themselves name (a user login's
+   * `quota_project_id`), or `undefined` when they name none or cannot be
+   * discovered. Never throws: it only widens what catalog discovery may try.
+   */
+  quotaProject(): Promise<string | undefined>
 }
 
 function describe(error: unknown): string {
@@ -67,6 +73,14 @@ export function adcCredentialSource(scopes: readonly string[]): GoogleCredential
         throw new LlmError('llm-vertex: Google credentials returned an empty access token', 'AUTH')
       }
       return token
+    },
+    async quotaProject(): Promise<string | undefined> {
+      try {
+        const quotaProject = (await resolveClient()).quotaProjectId
+        return typeof quotaProject === 'string' && quotaProject.length > 0 ? quotaProject : undefined
+      } catch {
+        return undefined
+      }
     },
   }
 }

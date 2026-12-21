@@ -10,21 +10,28 @@ import { adcCredentialSource } from './auth.ts'
 import type { GoogleCredentialSource } from './auth.ts'
 import { Config, resolveAdapterOptions } from './config.ts'
 import type { VertexConnectionOptions } from './config.ts'
+import type { ImageRequestStore } from './images.ts'
 
 export { Config, resolveAdapterOptions, vertexOpenAiRoot, wireModelId } from './config.ts'
 export {
   DEFAULT_ACCESS_TOKEN_ENV,
   DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_DISCOVERY_REFRESH_MS,
+  DEFAULT_IMAGE_MAX_BYTES,
   DEFAULT_LOCATION,
+  DEFAULT_MAX_IMAGES_PER_REQUEST,
   DEFAULT_MAX_TOKENS,
   DEFAULT_MODELS,
   DEFAULT_PUBLISHER,
   DEFAULT_REASONING_EFFORT,
   DEFAULT_SCOPES,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+  MODEL_MODALITIES,
   PROJECT_ENV_NAMES,
 } from './config.ts'
-export type { VertexAuthMode, VertexCatalogModel, VertexConnectionOptions, VertexReasoningEffort } from './config.ts'
+export type { VertexAuthMode, VertexCatalogModel, VertexConnectionOptions, VertexInputModality, VertexReasoningEffort } from './config.ts'
+export { IMAGE_MAX_LONG_EDGE, prepareImages, requestTarget } from './images.ts'
+export type { ImageRequestStore, PreparedImage, PreparedImages } from './images.ts'
 export { VertexAdapter, httpErrorCode } from './adapter.ts'
 export type { VertexAdapterOptions } from './adapter.ts'
 export { adcCredentialSource } from './auth.ts'
@@ -121,9 +128,19 @@ export function apply(ctx: Context, config: Config): void {
   const adapter = new VertexAdapter({
     options,
     resolveBearer,
+    resolveQuotaProject: async connection => connection.auth === 'adc' ? credentialsFor(connection).quotaProject() : undefined,
+    onDiscoveryError: () => {
+      ctx.logger.warn('llm-vertex: model discovery failed; using configured models. Check Google catalog permissions, or set discoverModels: false and configure models explicitly.')
+    },
+    onModelsChanged: (connection) => {
+      if (options() === connection) registration?.replace(routesFor(connection))
+    },
     onReplayDegrade: ({ provider, model, reason }) => {
       ctx.logger.warn(`llm-vertex: unusable thought-signature replay state on assistant history for route "${provider}/${model}"; sending the skip marker (${reason})`)
     },
+    // The attachment service is optional and declared by the host, not this
+    // plugin, so it is looked up by name per request.
+    resolveAttachments: () => (ctx.get as (name: string) => unknown)('attachments') as ImageRequestStore | undefined,
   })
   ctx.llm.registerConfigurableProviders([
     { provider: PROVIDER, displayName: 'Google Vertex AI', settingsNs: NS, settingsPath: [] },
@@ -155,6 +172,9 @@ export function apply(ctx: Context, config: Config): void {
   ensureRegistrationFacts()
 
   ctx.inject(['settings'], (settingsCtx) => {
+    // dsh 0.2 projects Config directly from Loader entries and reloads this
+    // plugin when that entry changes; installSection belongs to dsh 0.1.
+    if (!('installSection' in settingsCtx.settings)) return
     settingsCtx.settings.installSection(ctx, NS, Config, config, {
       setSource: (source) => {
         current = source

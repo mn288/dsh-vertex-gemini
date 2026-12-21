@@ -44,14 +44,15 @@ export function catalogModelInfo(provider: string, model: VertexCatalogModel): L
     id: model.id,
     name: model.name ?? model.id,
     ...model.description === undefined ? {} : { description: model.description },
-    inputModalities: ['text'],
+    inputModalities: [...model.inputModalities ?? ['text']],
   }
 }
 
 /**
- * Resolve model capabilities against one configuration generation. Every
- * route is text-only: declaring an unverified image capability would let the
- * host persist input the adapter rejects on every later turn.
+ * Resolve model capabilities against one configuration generation. Routes are
+ * text-only unless the catalog entry opts into `image`: declaring an image
+ * capability the adapter could not send would let the host persist input
+ * rejected on every later turn, so unlisted and discovered models stay text-only.
  * @param connection - validated connection facts.
  * @param provider - registered provider id.
  * @param model - requested harness model id.

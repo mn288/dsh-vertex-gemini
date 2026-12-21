@@ -99,7 +99,7 @@ describe('registration', () => {
     const result = await assemble(dormant, { model: 'gemini-3.8-flash', messages: [] })
     expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'NO_ADAPTER' } })
 
-    const live = await harness({ project: 'p' })
+    const live = await harness({ project: 'p', discoverModels: false })
     expect(live.llm.listProviders()).toEqual([{ id: PROVIDER, name: 'Google Vertex AI' }])
     await expect(live.llm.listModels(PROVIDER)).resolves.toEqual([
       { provider: PROVIDER, id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', inputModalities: ['text'] },
