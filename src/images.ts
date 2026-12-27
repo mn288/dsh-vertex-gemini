@@ -17,6 +17,15 @@ export type ImageRef = ImageBlock['attachment']
 /** Longest image edge sent to Gemini; larger sources are scaled down, smaller ones are never enlarged. */
 export const IMAGE_MAX_LONG_EDGE = 3072
 
+/** Older hosts use maxBytes. dsh 0.3 requires both a hard limit and an encoding target. */
+interface ImageRequestTarget {
+  width: number
+  height: number
+  maxBytes: number
+  maxImageBytes: number
+  imageTargetBytes: number
+}
+
 /** Request-sized bytes of one image, as returned by the host attachment service. */
 export interface PreparedImage {
   data: Uint8Array
@@ -32,7 +41,7 @@ export interface PreparedImage {
 export interface ImageRequestStore {
   readImageRequest(
     ref: ImageRef,
-    target: { width: number; height: number; maxBytes: number },
+    target: ImageRequestTarget,
     signal?: AbortSignal,
   ): Promise<PreparedImage>
 }
@@ -45,12 +54,14 @@ export interface PreparedImages {
 }
 
 /** Aspect-preserving dimensions with the long edge capped at {@link IMAGE_MAX_LONG_EDGE}. */
-export function requestTarget(ref: ImageRef, maxBytes: number): { width: number; height: number; maxBytes: number } {
+export function requestTarget(ref: ImageRef, maxBytes: number): ImageRequestTarget {
   const scale = Math.min(1, IMAGE_MAX_LONG_EDGE / Math.max(ref.width, ref.height))
   return {
     width: Math.max(1, Math.round(ref.width * scale)),
     height: Math.max(1, Math.round(ref.height * scale)),
     maxBytes,
+    maxImageBytes: maxBytes,
+    imageTargetBytes: maxBytes,
   }
 }
 
@@ -127,7 +138,13 @@ export async function prepareImages(
   for (const message of projected) {
     for (const ref of imageRefs(message.content)) {
       if (images.has(ref.attachmentId)) continue
-      images.set(ref.attachmentId, await store.readImageRequest(ref, requestTarget(ref, connection.imageMaxBytes), signal))
+      try {
+        images.set(ref.attachmentId, await store.readImageRequest(ref, requestTarget(ref, connection.imageMaxBytes), signal))
+      } catch (cause) {
+        if (signal?.aborted || cause instanceof LlmError) throw cause
+        const detail = cause instanceof Error ? `: ${cause.message}` : ''
+        throw new LlmError(`Could not prepare image for Vertex${detail}`, 'INVALID_REQUEST', { cause })
+      }
     }
   }
   return { messages: projected, images }

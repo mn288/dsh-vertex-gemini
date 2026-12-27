@@ -64,12 +64,19 @@ describe('image capability configuration', () => {
 
 describe('requestTarget', () => {
   it('caps the long edge without enlarging small images', () => {
-    expect(requestTarget(attachment('a', 6144, 3072), 100)).toEqual({ width: IMAGE_MAX_LONG_EDGE, height: 1536, maxBytes: 100 })
-    expect(requestTarget(attachment('a', 640, 480), 100)).toEqual({ width: 640, height: 480, maxBytes: 100 })
+    expect(requestTarget(attachment('a', 6144, 3072), 100)).toEqual({ width: IMAGE_MAX_LONG_EDGE, height: 1536, maxBytes: 100, maxImageBytes: 100, imageTargetBytes: 100 })
+    expect(requestTarget(attachment('a', 640, 480), 100)).toEqual({ width: 640, height: 480, maxBytes: 100, maxImageBytes: 100, imageTargetBytes: 100 })
   })
 })
 
 describe('prepareImages', () => {
+  it('identifies attachment failures before the transport starts', async () => {
+    const attachments = store()
+    attachments.readImageRequest.mockRejectedValueOnce(new Error('Invalid image dimensions'))
+    await expect(prepareImages([userImage(attachment('a'))], connection, VISION, attachments))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST', message: 'Could not prepare image for Vertex: Invalid image dimensions' })
+  })
+
   it('passes text-only history through without touching the store', async () => {
     const messages = [createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })]
     const attachments = store()
@@ -91,7 +98,10 @@ describe('prepareImages', () => {
     const attachments = store()
     const prepared = await prepareImages([userImage(ref), userImage(ref)], connection, VISION, attachments)
     expect(attachments.readImageRequest).toHaveBeenCalledTimes(1)
-    expect(attachments.readImageRequest).toHaveBeenCalledWith(ref, { width: 3072, height: 768, maxBytes: connection.imageMaxBytes }, undefined)
+    expect(attachments.readImageRequest).toHaveBeenCalledWith(ref, {
+      width: 3072, height: 768, maxBytes: connection.imageMaxBytes,
+      maxImageBytes: connection.imageMaxBytes, imageTargetBytes: connection.imageMaxBytes,
+    }, undefined)
     expect(prepared.images?.size).toBe(1)
   })
 

@@ -1,11 +1,12 @@
 /** Register Google Vertex AI Gemini with request-local settings, Application Default Credentials, and thought-signature replay. */
 import type { Context } from '@deepseek-ai/cordis'
-import { assertUsableApiKey, LlmError } from '@deepseek-ai/dsh-llm'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { AdapterRegistrationHandle } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-settings'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import { VertexAdapter } from './adapter.ts'
+import { assertUsableApiKey } from './api-key.ts'
 import { adcCredentialSource } from './auth.ts'
 import type { GoogleCredentialSource } from './auth.ts'
 import { Config, resolveAdapterOptions } from './config.ts'

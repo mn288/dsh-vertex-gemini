@@ -140,9 +140,9 @@ Gemini 3.8 Flash counts its thinking tokens against the output cap: a request wi
 
 ## Limitations
 
-- **Images are opt-in per model** and input-only; image output is not supported. Image input has unit tests but has not yet been verified against the real Vertex API.
+- **Images are opt-in per model** and input-only; image output is not supported. A user confirmed that image uploads work with Vertex AI in dsh web 0.3.0-rc.5 using plugin 0.1.8.
 - **No dedicated provider settings card.** Use the plugin configuration form or profile patch on dsh 0.2, or `settings.yaml` on dsh 0.1.
-- **Runtime support:** dsh 0.1.5-rc.2 and 0.2.0-rc.2. The install-and-run smoke uses 0.2.0-rc.2; later versions may need a plugin update.
+- **Runtime support:** dsh 0.1.5-rc.2, 0.2.x through 0.2.1-rc.5, and 0.3.0-rc.5. The install-and-run smoke uses 0.2.0-rc.2 by default; set `DSH_SMOKE_CLI=@deepseek-ai/dsh@0.3.0-rc.5` to run it against 0.3. Later versions may need a plugin update.
 
 ## How it works
 
